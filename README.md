@@ -1,5 +1,7 @@
 # OMA-Zip v30 (0.30.0)
 
+![OMA-Zip screenshot](docs/screenshot-3.png)
+
 ![OMA-Zip screenshot](docs/screenshot-2.png)
 
 ![OMA-Zip screenshot](docs/screenshot.png)
