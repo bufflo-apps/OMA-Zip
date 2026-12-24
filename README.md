@@ -1,5 +1,7 @@
 # OMA-Zip v30 (0.30.0)
 
+![OMA-Zip screenshot](docs/screenshot.png)
+
 > v30 (0.30.0): renamed from BuffloZip to OMA-Zip (OMA- = public distribution, Bufflo = internal). No feature change. Do not build v29 or older for distribution.
 
 
