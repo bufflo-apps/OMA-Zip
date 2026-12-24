@@ -1,0 +1,25 @@
+[package]
+name = "bufflozip"
+version = "0.30.0"
+description = "OMA-Zip - 압축하고 푸는 프로그램 (Ark 방식 화면, 풀기 경로 20개, 북마크 압축 저장)"
+authors = ["Bufflo"]
+edition = "2021"
+
+[lib]
+name = "bufflozip_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zipcore = { path = "../crates/zipcore" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# 선택한 파일을 파일관리자로 드래그해서 꺼내기.
+# Wayland에서는 GTK 이벤트 안에서 drag_begin을 불러야 하므로 drag 크레이트
+# 대신 gtk를 직접 쓴다 (tauri와 같은 버전으로 맞춘다).
+gtk = { version = "0.19", features = ["v3_24"] }

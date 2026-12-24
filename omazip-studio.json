@@ -1,0 +1,51 @@
+{
+ "apps": [
+  {
+   "id": "bufflozip",
+   "name": "OMA-Zip",
+   "kind": "desktop",
+   "latest": "v30",
+   "zip_prefix": "omazip",
+   "design": "Ark-style archive manager: menubar + toolbar, 20 extract-path slots, bookmarks. Rust+Tauri, 6 themes, English default / Korean saved.",
+   "features": [
+    "Open/extract by drag & drop without overwrite prompts",
+    "20 extract paths (2 rows x 10), per-path run command",
+    "Bookmark folders for one-click compress",
+    "CLI panel for deploy commands",
+    "Common progress status window: job name, current item, % + bar, done/total count and elapsed time while working; completion notice with Close button, error notice on failure. Unknown totals show an animated indeterminate bar (no fake %)."
+   ],
+   "memo": "v29 progress status window only; screen/menu/features unchanged from v28. PC build/run not yet confirmed. Renamed BuffloZip -> OMA-Zip v30 2026-12-24; id kept as bufflozip for history continuity.",
+   "links": [],
+   "github": "https://github.com/bufflorosz/OMA-Zip",
+   "site": "",
+   "versions": [
+    {
+     "version": "v30",
+     "date": "2026-12-24",
+     "note": "Renamed to OMA-Zip (OMA- distribution naming). No feature change.",
+     "blocked": false,
+     "status": "최신",
+     "memo": ""
+    },
+    {
+     "version": "v28",
+     "date": "2026-12-20",
+     "note": "Back to v25 icon/font sizes, fast hover tooltips kept.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v29",
+     "date": "2026-12-23",
+     "note": "Common progress status window for open/extract/compress/add/delete/test/CLI/drag-extract: % + bar, count, elapsed, completion/error notice with Close. Indeterminate bar when total unknown.",
+     "blocked": false,
+     "status": "최신",
+     "memo": ""
+    }
+   ],
+   "last_run_method": "",
+   "alarm_seen_version": ""
+  }
+ ]
+}

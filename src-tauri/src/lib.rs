@@ -1,0 +1,1902 @@
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Slot {
+    pub label: String,
+    pub path: String,
+    /// 이 경로로 풀기 성공 후 바로 실행할 명령 (예: ./deploy.sh, cargo run,
+    /// ./build-appimage.sh, ./build-fast.sh, 직접 입력). 비우면 실행 안 함.
+    #[serde(default)]
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub extract_slots: Vec<Slot>, // 항상 20개
+    pub bookmarks: Vec<Slot>,     // 압축 저장 북마크
+    pub last_dir: String,
+    /// 압축 풀기 성공 후 deploy.sh 자동 실행 여부
+    #[serde(default)]
+    pub deploy_auto: bool,
+    /// 실행할 스크립트/명령 (예: ./deploy.sh 또는 ~/tree/deploy.sh)
+    #[serde(default = "default_deploy_command")]
+    pub deploy_command: String,
+    /// 작업 폴더: 비우면 압축 푼 폴더에서 실행
+    #[serde(default)]
+    pub deploy_cwd: String,
+    /// 화면 언어: 기본 영어("en"), 설정에서 한국어("ko") 선택 가능
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// 화면 테마: BuffloTree v8 공통 6종 (어두운 3 + 차분한 3), 기본 카페 카라멜
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "caramel".into()
+}
+
+fn default_language() -> String {
+    "en".into()
+}
+
+fn default_deploy_command() -> String {
+    "./deploy.sh".into()
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn settings_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"));
+    base.join("bufflozip").join("settings.json")
+}
+
+fn default_settings() -> Settings {
+    let h = home();
+    let slot = |label: &str, p: PathBuf| Slot {
+        label: label.into(),
+        path: p.to_string_lossy().into_owned(),
+        command: String::new(),
+    };
+    let mut slots = vec![
+        slot("Downloads", h.join("Downloads")),
+        slot("Home", h.clone()),
+        slot("Documents", h.join("Documents")),
+        slot("Desktop", h.join("Desktop")),
+    ];
+    while slots.len() < 20 {
+        slots.push(Slot {
+            label: String::new(),
+            path: String::new(),
+            command: String::new(),
+        });
+    }
+    Settings {
+        bookmarks: vec![
+            slot("Downloads", h.join("Downloads")),
+            slot("Home", h.clone()),
+            slot("Documents", h.join("Documents")),
+        ],
+        extract_slots: slots,
+        last_dir: h.to_string_lossy().into_owned(),
+        deploy_auto: false,
+        deploy_command: default_deploy_command(),
+        deploy_cwd: String::new(),
+        language: default_language(),
+        theme: default_theme(),
+    }
+}
+
+fn expand(path: &str) -> PathBuf {
+    let p = path.trim();
+    if p == "~" {
+        home()
+    } else if let Some(rest) = p.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+#[tauri::command]
+fn get_settings() -> Settings {
+    let path = settings_path();
+    let mut s: Settings = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(default_settings);
+    while s.extract_slots.len() < 20 {
+        s.extract_slots.push(Slot {
+            label: String::new(),
+            path: String::new(),
+            command: String::new(),
+        });
+    }
+    s.extract_slots.truncate(20);
+    if s.language != "ko" { s.language = "en".into(); }
+    if !matches!(s.theme.as_str(), "dark-green" | "navy" | "dark-gray" | "caramel" | "light-gray" | "slate") {
+        s.theme = default_theme();
+    }
+    s
+}
+
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+#[tauri::command]
+fn save_settings(settings: Settings) -> Result<(), String> {
+    // 창이 여러 개면 동시에 저장할 수 있다. 잠그고 임시 파일에 쓴 뒤
+    // rename해서, 중간에 겹쳐도 설정 파일이 깨지지 않게 한다.
+    let _guard = SETTINGS_LOCK.lock().map_err(|e| e.to_string())?;
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn home_dir() -> String {
+    home().to_string_lossy().into_owned()
+}
+
+/// 명령줄/파일 연결로 넘어온 압축 파일들 (상대경로도 절대경로로 바꿔서)
+fn arg_archive_files() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-') && zipcore::is_archive_name(a))
+        .filter_map(|a| {
+            let p = Path::new(&a);
+            if p.exists() {
+                Some(
+                    p.canonicalize()
+                        .unwrap_or_else(|_| p.to_path_buf())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// 파일 연결/명령줄로 넘어온 첫 압축 파일
+#[tauri::command]
+fn initial_file() -> Option<String> {
+    arg_archive_files().into_iter().next()
+}
+
+// ---------- 단일 인스턴스 (파일 더블클릭하면 떠 있는 창에서 열기) ----------
+// 두 번째 실행은 Unix 소켓으로 첫 인스턴스에 파일 경로를 보내고 종료한다.
+// 첫 인스턴스는 창을 앞으로 가져오고 화면에 'open-archive-file' 이벤트를 보낸다.
+
+static APP_HANDLE: Mutex<Option<tauri::AppHandle>> = Mutex::new(None);
+static PENDING_FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn single_instance_socket() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let dir = PathBuf::from(dir);
+        if dir.is_absolute() {
+            return dir.join("bufflozip.sock");
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    std::env::temp_dir().join(format!("bufflozip-{user}.sock"))
+}
+
+fn bring_to_front(window: &tauri::WebviewWindow) {
+    // v15: v14에서도 뒤로 숨는다는 지적 재확인.
+    // 원인: 새 창을 만들어도 KWin(X11) 포커스 가로채기 방지 때문에
+    // 활성화(포커스)가 안 넘어가는 경우가 있는데, v14는 항상-위를
+    // 1.2초 만에 무조건 풀었다. 포커스를 못 받은 창은 항상-위가
+    // 풀리는 순간 원래 활성 창(Dolphin 등) 뒤로 다시 가라앉는다.
+    // 그래서 "포커스를 실제로 받을 때까지" 항상-위를 유지하고,
+    // 그 사이 여러 번 show/focus를 다시 요청한다. 사용자가 창을
+    // 클릭해 포커스가 오면 그때 항상-위를 푼다. 끝내 포커스가
+    // 안 오면 20초 뒤에 풀되 마지막으로 한 번 더 앞으로 요청하고
+    // 작업 표시줄 주의 표시를 남긴다.
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    let window = window.clone();
+    std::thread::spawn(move || {
+        // 처음 3.5초는 촘촘히, 이후 20초까지는 0.5초 간격으로 확인.
+        let mut waited_ms = 0u64;
+        let mut focused_since_ms: Option<u64> = None;
+        loop {
+            let step = if waited_ms < 3500 { 150 } else { 500 };
+            std::thread::sleep(std::time::Duration::from_millis(step));
+            waited_ms += step;
+            if window.is_focused().unwrap_or(false) {
+                // 포커스를 받았으면 잠깐 더 위에 뒀다가 푼다.
+                let since = *focused_since_ms.get_or_insert(waited_ms);
+                if waited_ms - since >= 600 {
+                    let _ = window.set_always_on_top(false);
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                    return;
+                }
+                continue;
+            }
+            focused_since_ms = None;
+            if waited_ms >= 20_000 {
+                let _ = window.set_always_on_top(false);
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                let _ = window
+                    .request_user_attention(Some(tauri::UserAttentionType::Critical));
+                return;
+            }
+            // 아직 포커스가 없으면 위에 붙잡아 두고 다시 요청한다.
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+        }
+    });
+}
+
+/// 새 창이 뜬 뒤 기존 OMA-Zip 창들을 닫는다 (v16).
+/// 새 창을 먼저 만든 뒤에 닫으므로 앱이 종료되지 않는다.
+fn close_other_windows(app: &tauri::AppHandle, keep_label: &str) {
+    // v21: CLI 명령(빌드한 앱 실행 등)이 돌고 있는 창은 닫지 않는다.
+    // 그 앱이 실행 중이어도 다른 zip/앱을 새로 열 수 있어야 한다.
+    let busy: Vec<String> = cli_jobs()
+        .as_ref()
+        .map(|m| m.values().map(|j| j.window_label.clone()).collect())
+        .unwrap_or_default();
+    for (label, window) in app.webview_windows() {
+        if label != keep_label && !busy.contains(&label) {
+            let _ = window.close();
+        }
+    }
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        bring_to_front(&window);
+    }
+}
+
+/// 파일 경로를 URL 쿼리에 넣을 수 있게 퍼센트 인코딩한다.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+static WINDOW_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// zip을 열 때마다 별도 새 창을 띄운다 (v14).
+/// 기존 창을 끌어올리는 방식은 X11/KWin 포커스 가로채기 방지 때문에
+/// 뒤로 숨는 일이 반복돼, 새 창이 맨 앞에 뜨는 방식으로 바꿨다.
+/// (기존 방식은 소켓 스레드에서 창 표시/포커스를 호출했고,
+/// always-on-top을 0.4초 만에 풀어 활성화 전에 다시 뒤로 갈 수 있었다.)
+/// v16부터 새 창이 뜬 뒤 기존 창은 닫는다 (창이 쌓이는 문제 방지).
+/// 창 상태(압축·선택·폴더)는 창마다 따로인 프론트 상태라 섞이지 않는다.
+fn open_new_window(app: &tauri::AppHandle, file: Option<String>) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let n = WINDOW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let label = format!("win-{n}");
+        let url = match &file {
+            Some(f) => format!("index.html?file={}", percent_encode(f)),
+            None => "index.html".to_string(),
+        };
+        let title = match &file {
+            Some(f) => {
+                let name = Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| f.clone());
+                format!("{name} — OMA-Zip")
+            }
+            None => "OMA-Zip".to_string(),
+        };
+        match tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+            .title(title)
+            .inner_size(1100.0, 720.0)
+            .min_inner_size(760.0, 480.0)
+            .always_on_top(true)
+            .focused(true)
+            .build()
+        {
+            Ok(window) => {
+                bring_to_front(&window);
+                // 새 창이 준비된 뒤 기존 창을 닫아 창이 쌓이지 않게 한다.
+                close_other_windows(&app, &label);
+            }
+            Err(_) => {
+                // 새 창을 못 만들면 기존 창이라도 앞으로 (파일은 대기열로).
+                if let Some(f) = file {
+                    if let Ok(mut pending) = PENDING_FILES.lock() {
+                        pending.push(f);
+                    }
+                }
+                show_main_window(&app);
+            }
+        }
+    });
+}
+
+fn deliver_files(files: Vec<String>) {
+    let handle = APP_HANDLE.lock().ok().and_then(|g| g.clone());
+    match handle {
+        Some(app) => {
+            if files.is_empty() {
+                // 파일 없이 다시 실행(아이콘 클릭)해도 새 창을 띄운다.
+                // 기존 창 끌어올리기가 안 먹어 뒤로 숨는 문제 때문이다.
+                open_new_window(&app, None);
+            } else {
+                for f in files {
+                    open_new_window(&app, Some(f));
+                }
+            }
+        }
+        None => {
+            // 화면이 아직 준비 전이면 모아 뒀다가 take_pending_files로 가져간다.
+            if let Ok(mut pending) = PENDING_FILES.lock() {
+                pending.extend(files);
+            }
+        }
+    }
+}
+
+/// 화면 준비 전에 도착한 파일들 (한 번 가져가면 비워진다)
+#[tauri::command]
+fn take_pending_files() -> Vec<String> {
+    PENDING_FILES
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default()
+}
+
+/// 첫 인스턴스면 true. 이미 떠 있으면 그쪽에 파일 경로를 보내고 false
+/// (호출 쪽은 그대로 종료). 소켓을 못 만들면 그냥 실행한다.
+#[cfg(unix)]
+fn acquire_single_instance(files: &[String]) -> bool {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let path = single_instance_socket();
+    // 살아 있는 첫 인스턴스가 있으면 경로를 보내고 끝낸다.
+    if let Ok(mut stream) = UnixStream::connect(&path) {
+        let mut msg = String::from("show\n");
+        for f in files {
+            msg.push_str(f);
+            msg.push('\n');
+        }
+        let _ = stream.write_all(msg.as_bytes());
+        return false;
+    }
+    // 죽은 소켓 파일이면 치우고 바인드한다.
+    let _ = std::fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(listener) => {
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut buf = String::new();
+                    let _ = stream.read_to_string(&mut buf);
+                    let files: Vec<String> = buf
+                        .lines()
+                        .skip(1) // 첫 줄은 "show"
+                        .filter(|l| !l.is_empty())
+                        .map(|l| l.to_string())
+                        .collect();
+                    deliver_files(files);
+                }
+            });
+            true
+        }
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(unix))]
+fn acquire_single_instance(_files: &[String]) -> bool {
+    true
+}
+
+async fn blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_archive(path: String) -> Result<zipcore::ArchiveInfo, String> {
+    blocking(move || zipcore::list(&expand(&path))).await
+}
+
+#[tauri::command]
+async fn extract_to(
+    archive: String,
+    selected: Option<Vec<String>>,
+    dest: String,
+) -> Result<zipcore::ExtractResult, String> {
+    // 묻지 않고 덮어쓰기 + 중복 폴더 방지 (최상위 폴더 하나면 내용만)
+    blocking(move || zipcore::extract_smart(&expand(&archive), selected, &expand(&dest))).await
+}
+
+#[tauri::command]
+async fn create_archive(
+    dest: String,
+    inputs: Vec<String>,
+) -> Result<zipcore::ExtractResult, String> {
+    blocking(move || {
+        let inputs: Vec<PathBuf> = inputs.iter().map(|s| expand(s)).collect();
+        zipcore::create(&expand(&dest), &inputs)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn add_files(archive: String, inputs: Vec<String>) -> Result<zipcore::ArchiveInfo, String> {
+    blocking(move || {
+        let inputs: Vec<PathBuf> = inputs.iter().map(|s| expand(s)).collect();
+        zipcore::add_files(&expand(&archive), &inputs)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_entries(
+    archive: String,
+    names: Vec<String>,
+) -> Result<zipcore::ArchiveInfo, String> {
+    blocking(move || zipcore::delete_entries(&expand(&archive), &names)).await
+}
+
+#[tauri::command]
+async fn test_archive(path: String) -> Result<String, String> {
+    blocking(move || zipcore::test_archive(&expand(&path))).await
+}
+
+#[derive(Serialize)]
+struct DirEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+    is_archive: bool,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct DirListing {
+    path: String,
+    parent: Option<String>,
+    entries: Vec<DirEntry>,
+}
+
+/// 폴더 선택 창용 목록 (폴더 먼저, 그다음 파일)
+#[tauri::command]
+fn list_dir(path: String) -> Result<DirListing, String> {
+    let dir = if path.trim().is_empty() {
+        home()
+    } else {
+        expand(&path)
+    };
+    // 아직 없는 새 폴더 경로로 찾아보기를 열면, 가장 가까운 기존 상위 폴더부터 보여준다.
+    let mut dir = dir;
+    while !dir.is_dir() {
+        match dir.parent() {
+            Some(parent) => dir = parent.to_path_buf(),
+            None => { dir = home(); break; }
+        }
+    }
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let mut entries = Vec::new();
+    for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let ft = e.file_type().map_err(|e| e.to_string())?;
+        entries.push(DirEntry {
+            is_archive: !ft.is_dir() && zipcore::is_archive_name(&name),
+            size: e.metadata().map(|m| m.len()).unwrap_or(0),
+            name,
+            path: e.path().to_string_lossy().into_owned(),
+            is_dir: ft.is_dir(),
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(DirListing {
+        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        path: dir.to_string_lossy().into_owned(),
+        entries,
+    })
+}
+
+#[tauri::command]
+fn make_dir(path: String) -> Result<(), String> {
+    std::fs::create_dir_all(expand(&path)).map_err(|e| e.to_string())
+}
+
+/// 파일관리자/기본 프로그램으로 열기
+#[tauri::command]
+fn open_external(path: String) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("xdg-open");
+    clean_child_env(&mut cmd);
+    cmd.arg(expand(&path))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 압축 안 파일을 임시 폴더에 풀어 기본 프로그램으로 열기 (더블클릭)
+#[tauri::command]
+async fn open_entry(archive: String, name: String) -> Result<String, String> {
+    let dest = std::env::temp_dir().join("bufflozip-open");
+    let name2 = name.clone();
+    blocking(move || {
+        zipcore::extract(&expand(&archive), Some(vec![name2.clone()]), &dest)?;
+        let rel = zipcore::safe_rel(&name2).ok_or("잘못된 경로")?;
+        let p = dest.join(rel);
+        let mut cmd = std::process::Command::new("xdg-open");
+        clean_child_env(&mut cmd);
+        cmd.arg(&p)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(p.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// 오래된 드래그 임시 폴더 정리 (1시간 지난 것만, 복사 중일 수 있어 바로 안 지운다)
+fn cleanup_old_drag_dirs() {
+    let tmp = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&tmp) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("bufflozip-drag-") {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|t| t.elapsed().map(|d| d.as_secs() > 3600).unwrap_or(false))
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// 선택 항목을 임시 폴더에 미리 풀어 파일 경로 목록을 돌려준다.
+/// 드래그를 시작할 때 추출까지 하면 창 밖으로 나간 뒤에야 시작돼
+/// Dolphin 같은 파일관리자가 받지 못하므로, 끌기 시작할 때 미리 준비한다.
+#[tauri::command]
+async fn prepare_drag_out(archive: String, selected: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(move || {
+        cleanup_old_drag_dirs();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dest =
+            std::env::temp_dir().join(format!("bufflozip-drag-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        // 중복 폴더 방지 풀기: 루트 폴더 하나를 끌면 그 폴더가 아니라
+        // 내용물들을 직접 전달한다. 탐색기에 놓으면 대상 폴더 안에 바로 들어가
+        // "폴더 합치기" 팝업이 겹겹이 뜨지 않는다.
+        zipcore::extract_smart(&expand(&archive), Some(selected.clone()), &dest)?;
+        // 임시 폴더 최상위 항목들을 전달한다 (부모-자식 중복 없이 한 번씩만).
+        let mut paths: Vec<String> = Vec::new();
+        let mut tops: Vec<PathBuf> = std::fs::read_dir(&dest)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        tops.sort();
+        for p in tops {
+            let text = p.to_string_lossy().into_owned();
+            if !paths.contains(&text) {
+                paths.push(text);
+            }
+        }
+        if paths.is_empty() {
+            return Err("꺼낼 파일이 없습니다".into());
+        }
+        Ok(paths)
+    })
+    .await
+}
+
+/// 준비된 임시 파일들로 파일관리자 드래그를 "예약"한다.
+///
+/// Wayland(KDE Plasma 기본)에서는 Tauri 명령(=이벤트 디스패치 밖)에서
+/// gtk_drag_begin을 부르면 마우스 그랩 시리얼이 없어 컴포지터가 드래그
+/// 요청을 버린다. 그래서 여기서 바로 시작하지 않고 예약만 해 두고,
+/// WebKitWebView의 motion-notify-event 핸들러(=이벤트 디스패치 안)에서
+/// 버튼이 눌린 채 누른 지점에서 8px 넘게 움직였을 때 실제로 시작한다.
+/// 예약은 mousedown 시점에 미리 걸어 두므로 빠르게 끌어도 시작 기회를
+/// 놓치지 않는다. 창 안에 다시 놓으면 tauri://drag-drop으로 돌아와
+/// 슬롯/북마크 처리를 한다.
+#[cfg(target_os = "linux")]
+struct ArmedDrag {
+    files: Vec<PathBuf>,
+    /// Dolphin(KDE)이 직접 추출을 요청할 때 쓸 원본 압축/선택 항목.
+    /// 임시 파일을 복사하게 하면 Dolphin이 중복 덮어쓰기를 묻기 때문에,
+    /// Ark와 같은 DndExtract 방식으로 대상 폴더를 받아 우리가 직접 푼다.
+    archive: String,
+    selected: Vec<String>,
+    armed_at: std::time::Instant,
+    app: tauri::AppHandle,
+    /// 드래그를 시작한 창 라벨. 이벤트를 그 창에만 보낸다 (창 여러 개).
+    window_label: String,
+    /// 누른 지점 (JS clientX/Y). 여기서 8px 넘게 움직여야 시작한다.
+    press_x: f64,
+    press_y: f64,
+    /// JS가 발급한 드래그 번호. 늦게 도착한 disarm이 다음 드래그의
+    /// 예약을 지우지 않게 맞을 때만 취소한다.
+    id: u64,
+}
+
+#[cfg(target_os = "linux")]
+static ARMED_DRAG: Mutex<Option<ArmedDrag>> = Mutex::new(None);
+/// 지금(또는 방금 끝난) 드래그의 파일 목록. drag-data-get 핸들러는
+/// 위젯에 한 번만 영구 설치하고 이 목록을 읽는다. 받는 쪽이 드롭 뒤에
+/// 데이터를 요청할 수 있어 drag-end에서 목록/핸들러를 치우지 않는다.
+#[cfg(target_os = "linux")]
+static DRAG_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+#[cfg(target_os = "linux")]
+static DRAG_HANDLERS_INSTALLED: Mutex<Option<std::collections::HashSet<String>>> =
+    Mutex::new(None);
+
+/// KDE DndExtract (Ark 호환) 직접 추출용 상태.
+/// Dolphin·Plasma 바탕화면은 이 두 MIME 타입이 있으면 임시 파일 복사가
+/// 아니라 D-Bus로 대상 폴더를 알려 주고, 우리가 그 폴더에 직접 풀어
+/// 덮어쓴다. 그래서 Dolphin 중복 덮어쓰기 팝업이 뜨지 않는다.
+///
+/// v10: KDE 세션에서는 text/uri-list를 아예 제공하지 않는다. v11은
+/// 그 판정/등록이 실패해 복사 방식으로 떨어지면 상태바에 이유까지
+/// 표시한다 (v10은 경고가 "드래그 시작됨"에 덮여 안 보였다). v9처럼
+/// DndExtract와 uri-list를 둘 다 주면 Dolphin이 uri-list 복사를 먼저
+/// 골라 중복 덮어쓰기 팝업이 그대로 떴다. KDE에서는 DndExtract만
+/// 남겨 Dolphin이 복사 경로를 고를 수 없게 한다 (Wayland/X11 공통).
+/// KDE가 아닌 환경에서는 기존 text/uri-list 복사를 fallback으로 유지한다.
+#[cfg(target_os = "linux")]
+const DND_EXTRACT_SERVICE_MIME: &str = "application/x-kde-ark-dndextract-service";
+#[cfg(target_os = "linux")]
+const DND_EXTRACT_PATH_MIME: &str = "application/x-kde-ark-dndextract-path";
+#[cfg(target_os = "linux")]
+const DND_EXTRACT_OBJECT_PATH: &str = "/DndExtract/1";
+#[cfg(target_os = "linux")]
+const DND_EXTRACT_INFO_SERVICE: u32 = 1;
+#[cfg(target_os = "linux")]
+const DND_EXTRACT_INFO_PATH: u32 = 2;
+/// 창 안 슬롯/북마크에 다시 놓기 전용 MIME. uri-list를 빼면 우리 창도
+/// 드롭을 받지 못하므로, SAME_APP|SAME_WIDGET로 제한한 전용 타입으로
+/// 창 안 드롭만 살린다. Dolphin 등 다른 앱은 이 타입을 모르므로
+/// 복사 경로로 고를 수 없다.
+#[cfg(target_os = "linux")]
+const INTERNAL_DRAG_MIME: &str = "application/x-bufflozip-internal-drag";
+#[cfg(target_os = "linux")]
+const INTERNAL_DRAG_INFO: u32 = 100;
+/// 지금 드래그에서 text/uri-list를 제공 중인지. drag-data-get 영구
+/// 핸들러가 KDE 모드에서 uri 요청이 와도 응대하지 않게 막는다.
+#[cfg(target_os = "linux")]
+static DRAG_OFFER_URI_LIST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// KDE 세션인지 환경 변수로 판정한다. 순수 함수로 분리해 테스트한다.
+#[cfg(target_os = "linux")]
+fn is_kde_session_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(desktop) = get("XDG_CURRENT_DESKTOP") {
+        if desktop
+            .split(':')
+            .any(|part| part.trim().eq_ignore_ascii_case("KDE"))
+        {
+            return true;
+        }
+    }
+    // AppImage/런처 경유로 XDG_CURRENT_DESKTOP가 비어도 KDE 세션
+    // 변수들은 남아 있는 경우가 많다. 하나라도 있으면 KDE로 본다.
+    for key in ["KDE_FULL_SESSION", "KDE_SESSION_VERSION", "KDE_SESSION_UID"] {
+        if get(key).is_some_and(|v| !v.trim().is_empty()) {
+            return true;
+        }
+    }
+    for key in ["XDG_SESSION_DESKTOP", "DESKTOP_SESSION"] {
+        if let Some(session) = get(key) {
+            let session = session.to_ascii_lowercase();
+            if session.contains("plasma") || session.contains("kde") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn is_kde_session() -> bool {
+    is_kde_session_env(|key| std::env::var(key).ok())
+}
+
+#[cfg(target_os = "linux")]
+struct PendingExtract {
+    archive: String,
+    selected: Vec<String>,
+    app: tauri::AppHandle,
+    window_label: String,
+}
+
+/// 지금 끌고 있는 선택 항목 (D-Bus extractSelectedFilesTo가 읽는다).
+#[cfg(target_os = "linux")]
+static PENDING_EXTRACT: Mutex<Option<PendingExtract>> = Mutex::new(None);
+/// 세션 버스 고유 이름 (예: :1.234). 드래그 데이터로 Dolphin에 전달한다.
+#[cfg(target_os = "linux")]
+static DND_EXTRACT_SERVICE_NAME: Mutex<Option<String>> = Mutex::new(None);
+/// D-Bus 연결을 살려 두기 위한 보관 (연결이 닫히면 객체 등록도 사라진다).
+#[cfg(target_os = "linux")]
+static DND_EXTRACT_CONNECTION: Mutex<Option<gtk::gio::DBusConnection>> = Mutex::new(None);
+
+/// Dolphin이 알려 준 대상 (로컬 경로 또는 file:// URL)을 실제 경로로 바꾼다.
+#[cfg(target_os = "linux")]
+fn parse_drop_destination(raw: &str) -> Result<PathBuf, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("대상 폴더가 비어 있습니다".into());
+    }
+    if let Some(rest) = text.strip_prefix("file://") {
+        // file:///home/z/bin 또는 file://localhost/home/z/bin
+        let path_part = if let Some(p) = rest.strip_prefix("localhost") {
+            p
+        } else if rest.starts_with('/') {
+            rest
+        } else {
+            return Err(format!("로컬 폴더가 아닙니다: {text}"));
+        };
+        // 퍼센트 디코딩 (한글 폴더명 등)
+        let bytes = path_part.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        use std::os::unix::ffi::OsStringExt;
+        return Ok(PathBuf::from(std::ffi::OsString::from_vec(out)));
+    }
+    if text.contains("://") {
+        return Err(format!("로컬 폴더가 아닙니다: {text}"));
+    }
+    Ok(expand(text))
+}
+
+/// DndExtract D-Bus 객체를 한 번 등록하고 고유 서비스 이름을 돌려준다.
+/// v11: 실패하면 이유를 그대로 돌려준다. v10은 실패를 None으로 뭉개고
+/// 상태바 경고가 곧바로 "드래그 시작됨"에 덮여서, 복사 방식으로
+/// 떨어진 사실 자체를 사용자가 볼 수 없었다.
+#[cfg(target_os = "linux")]
+fn ensure_dnd_extract_service() -> Result<String, String> {
+    if let Ok(guard) = DND_EXTRACT_SERVICE_NAME.lock() {
+        if let Some(name) = guard.as_ref() {
+            return Ok(name.clone());
+        }
+    }
+    let connection =
+        gtk::gio::bus_get_sync(gtk::gio::BusType::Session, None::<&gtk::gio::Cancellable>)
+            .map_err(|e| format!("세션 버스 연결 실패: {e}"))?;
+    let unique = connection
+        .unique_name()
+        .ok_or_else(|| "세션 버스 고유 이름이 없습니다".to_string())?
+        .to_string();
+    const XML: &str = "<node>\
+        <interface name='org.kde.ark.DndExtract'>\
+        <method name='extractSelectedFilesTo'>\
+        <arg type='s' name='localPath' direction='in'/>\
+        </method></interface></node>";
+    let interface_info = gtk::gio::DBusNodeInfo::for_xml(XML)
+        .map_err(|e| format!("D-Bus 인터페이스 XML 실패: {e}"))?
+        .lookup_interface("org.kde.ark.DndExtract")
+        .ok_or_else(|| "D-Bus 인터페이스를 찾지 못했습니다".to_string())?;
+    connection
+        .register_object(DND_EXTRACT_OBJECT_PATH, &interface_info)
+        .method_call(
+            |_connection, _sender, _path, _interface, method, parameters, invocation| {
+                if method != "extractSelectedFilesTo" {
+                    invocation.return_gerror(gtk::glib::Error::new(
+                        gtk::gio::IOErrorEnum::NotSupported,
+                        "지원하지 않는 메서드",
+                    ));
+                    return;
+                }
+                let dest_raw: String = parameters.child_get(0);
+                let pending = PENDING_EXTRACT.lock().ok().and_then(|mut g| g.take());
+                let Some(pending) = pending else {
+                    invocation.return_gerror(gtk::glib::Error::new(
+                        gtk::gio::IOErrorEnum::Failed,
+                        "끌고 있는 파일이 없습니다",
+                    ));
+                    return;
+                };
+                let dest = match parse_drop_destination(&dest_raw) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = pending.app.emit_to(pending.window_label.as_str(), "drag-extract-failed", e.clone());
+                        invocation.return_gerror(gtk::glib::Error::new(
+                            gtk::gio::IOErrorEnum::Failed,
+                            &e,
+                        ));
+                        return;
+                    }
+                };
+                // Ark처럼 바로 응답하고 추출은 뒤에서 한다. 묻지 않고
+                // 덮어쓰는 extract_smart를 쓰므로 중복 팝업이 없다.
+                invocation.return_value(None);
+                let app = pending.app;
+                let window_label = pending.window_label;
+                std::thread::spawn(move || {
+                    let dest_text = dest.to_string_lossy().into_owned();
+                    match zipcore::extract_smart(
+                        &expand(&pending.archive),
+                        Some(pending.selected),
+                        &dest,
+                    ) {
+                        Ok(_) => {
+                            let _ = app.emit_to(window_label.as_str(), "drag-extract-done", dest_text);
+                        }
+                        Err(e) => {
+                            let _ = app.emit_to(window_label.as_str(), "drag-extract-failed", e);
+                        }
+                    }
+                });
+            },
+        )
+        .build()
+        .map_err(|e| format!("D-Bus 객체 등록 실패: {e}"))?;
+    if let Ok(mut guard) = DND_EXTRACT_CONNECTION.lock() {
+        *guard = Some(connection);
+    }
+    if let Ok(mut guard) = DND_EXTRACT_SERVICE_NAME.lock() {
+        *guard = Some(unique.clone());
+    }
+    Ok(unique)
+}
+
+#[cfg(target_os = "linux")]
+fn begin_gtk_drag(
+    widget: &impl gtk::prelude::IsA<gtk::Widget>,
+    event: &gtk::gdk::EventMotion,
+    armed: ArmedDrag,
+) {
+    use gtk::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let files = armed.files;
+    let app = armed.app;
+    let window_label = armed.window_label.clone();
+    let drag_id = armed.id;
+    // drag-data-get(영구 핸들러)이 읽을 파일 목록을 먼저 넣어 둔다.
+    if let Ok(mut guard) = DRAG_FILES.lock() {
+        *guard = files;
+    }
+    // KDE 직접 추출(DndExtract) 준비: Dolphin이 대상 폴더를 알려 주면
+    // 임시 파일 복사가 아니라 원본에서 그 폴더로 직접 풀어 덮어쓴다.
+    let dnd_result = ensure_dnd_extract_service();
+    let dnd_service = dnd_result.as_ref().ok().cloned();
+    if dnd_service.is_some() {
+        if let Ok(mut guard) = PENDING_EXTRACT.lock() {
+            *guard = Some(PendingExtract {
+                archive: armed.archive,
+                selected: armed.selected,
+                app: app.clone(),
+                window_label: armed.window_label.clone(),
+            });
+        }
+    }
+    // COPY만 제공하면 Wayland에서 받는 쪽이 거부할 수 있어 MOVE도 함께
+    // 제공한다 (어느 쪽으로 받을지는 받는 쪽이 고른다).
+    let actions = gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE;
+    // v10 핵심: KDE에서는 uri-list를 제공하지 않는다. 둘 다 주면
+    // Dolphin이 uri-list 복사를 골라 중복 팝업이 뜬다 (v9 실측).
+    // DndExtract 등록에 실패한 경우에만 복사 fallback을 남긴다 —
+    // 그때는 팝업이 뜰 수 있음을 상태바로 알린다.
+    let kde = is_kde_session();
+    // 직접 추출 모드: KDE이고 DndExtract 등록까지 됐을 때만 uri-list를 뺀다.
+    let direct = kde && dnd_service.is_some();
+    let offer_uri_list = !direct;
+    DRAG_OFFER_URI_LIST.store(offer_uri_list, std::sync::atomic::Ordering::SeqCst);
+    // v11: 모드와 실패 이유를 drag-out-started에 실어 보낸다. v10은
+    // 실패 경고를 먼저 보내고 "드래그 시작됨"이 그걸 덮어써서, 복사
+    // 방식으로 떨어져도 상태바에는 아무 표시가 없었다.
+    let drag_mode_reason = if direct {
+        String::new()
+    } else if !kde {
+        "KDE 세션으로 판정되지 않음".to_string()
+    } else {
+        match &dnd_result {
+            Err(e) => e.clone(),
+            Ok(_) => String::new(),
+        }
+    };
+    let mut targets: Vec<gtk::TargetEntry> = Vec::new();
+    if dnd_service.is_some() {
+        // 다른 앱(Dolphin) 전용이라고 명시한다. 빈 플래그면 창 안
+        // 드롭 대상 찾기에도 섞일 수 있다.
+        let other = gtk::TargetFlags::OTHER_APP | gtk::TargetFlags::OTHER_WIDGET;
+        targets.push(gtk::TargetEntry::new(
+            DND_EXTRACT_SERVICE_MIME,
+            other,
+            DND_EXTRACT_INFO_SERVICE,
+        ));
+        targets.push(gtk::TargetEntry::new(
+            DND_EXTRACT_PATH_MIME,
+            other,
+            DND_EXTRACT_INFO_PATH,
+        ));
+    }
+    // 창 안 슬롯/북마크 드롭 전용 (같은 앱·같은 위젯에서만 선택됨).
+    targets.push(gtk::TargetEntry::new(
+        INTERNAL_DRAG_MIME,
+        gtk::TargetFlags::SAME_APP | gtk::TargetFlags::SAME_WIDGET,
+        INTERNAL_DRAG_INFO,
+    ));
+    widget.drag_source_set(gtk::gdk::ModifierType::BUTTON1_MASK, &targets, actions);
+    if offer_uri_list {
+        widget.drag_source_add_uri_targets();
+    }
+    // 드래그 아이콘 (없어도 드래그 자체는 된다)
+    {
+        let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+        if loader.write(include_bytes!("../icons/128x128.png")).is_ok() && loader.close().is_ok() {
+            if let Some(icon) = loader.pixbuf() {
+                widget.drag_source_set_icon_pixbuf(&icon);
+            }
+        }
+    }
+    // drag-end 핸들러만 이번 드래그용으로 붙였다가 끝나면 뗀다.
+    // drag-data-get은 영구 핸들러라 여기서 건드리지 않는다 (드롭 뒤
+    // 데이터 요청에도 응대해야 한다). 소스 unset은 유지한다 — 안 하면
+    // 이후 일반 드래그에서 GTK가 멋대로 드래그를 시작한다.
+    let end_id: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    let dropped = Rc::new(Cell::new(false));
+    let end_id2 = end_id.clone();
+    let end_dropped = dropped.clone();
+    let end_app = app.clone();
+    let end_label = window_label.clone();
+    *end_id.borrow_mut() = Some(widget.connect_drag_end(move |widget, _| {
+        if let Some(id) = end_id2.borrow_mut().take() {
+            widget.disconnect(id);
+        }
+        widget.drag_source_unset();
+        let _ = end_app.emit_to(
+            end_label.as_str(),
+            "drag-out-done",
+            serde_json::json!({ "dropped": end_dropped.get(), "direct": direct }),
+        );
+    }));
+    let cleanup = |widget: &gtk::Widget| {
+        if let Some(id) = end_id.borrow_mut().take() {
+            widget.disconnect(id);
+        }
+        widget.drag_source_unset();
+    };
+
+    let Some(target_list) = widget.drag_source_get_target_list() else {
+        cleanup(widget.upcast_ref());
+        let _ = app.emit_to(window_label.as_str(), "drag-out-failed", drag_id);
+        return;
+    };
+    let (x, y) = event.position();
+    // 이벤트를 그대로 넘겨야 Wayland 그랩 시리얼이 살아 있다.
+    match widget.drag_begin_with_coordinates(
+        &target_list,
+        actions,
+        1,
+        Some(&**event),
+        x as i32,
+        y as i32,
+    ) {
+        Some(context) => {
+            let drop_flag = dropped.clone();
+            context.connect_drop_performed(move |_, _| {
+                drop_flag.set(true);
+            });
+            let _ = app.emit_to(
+                window_label.as_str(),
+                "drag-out-started",
+                serde_json::json!({
+                    "id": drag_id,
+                    "direct": direct,
+                    "reason": drag_mode_reason,
+                }),
+            );
+        }
+        None => {
+            cleanup(widget.upcast_ref());
+            let _ = app.emit_to(window_label.as_str(), "drag-out-failed", drag_id);
+        }
+    }
+}
+
+/// 드래그용 GTK 핸들러를 웹뷰에 한 번만 설치한다.
+/// - motion: 예약이 있고 버튼이 눌린 채 누른 지점에서 8px 넘게 움직였을
+///   때만 예약을 소진해 드래그를 시작한다. 그 외 움직임(버튼 안 눌림,
+///   임계거리 이내)에서는 예약을 버리지 않고 유지한다. 버튼을 놓친 채
+///   15초가 지나면 만료시켜 치운다 (버튼을 누르고 있는 동안은 만료 없음).
+/// - drag-data-get: 영구 설치. 정적 파일 목록(DRAG_FILES)을 읽어 응대하므로
+///   받는 쪽이 드롭 뒤에 데이터를 요청해도 답할 수 있다.
+/// - button press/release: 새 클릭이 시작되거나 버튼을 놓으면 남은 예약을
+///   치운다 (JS disarm이 늦거나 놓쳐도 낡은 예약이 다음 드래그를 가로채지 않게).
+#[cfg(target_os = "linux")]
+fn install_drag_handlers(window: &tauri::WebviewWindow) -> Result<(), String> {
+    // 창마다 한 번씩 설치한다. 전역 1회로 막으면 두 번째 창에서는
+    // 드래그 꺼내기가 아예 안 된다.
+    let label = window.label().to_string();
+    {
+        let mut guard = DRAG_HANDLERS_INSTALLED.lock().map_err(|e| e.to_string())?;
+        let installed = guard.get_or_insert_with(std::collections::HashSet::new);
+        if !installed.insert(label.clone()) {
+            return Ok(());
+        }
+    }
+    let app = window.app_handle().clone();
+    let drop_label = label.clone();
+    let result = window.with_webview(move |wv| {
+        use gtk::prelude::*;
+        let view = wv.inner();
+        // 창 안 드롭 전용 타입을 받는 쪽 목록에도 추가한다. 기존
+        // (WebKit) 목록 뒤에 붙이므로 외부 파일 uri-list 드롭은 그대로다.
+        if let Some(target_list) = view.drag_dest_get_target_list() {
+            target_list.add(
+                &gtk::gdk::Atom::intern(INTERNAL_DRAG_MIME),
+                (gtk::TargetFlags::SAME_APP | gtk::TargetFlags::SAME_WIDGET).bits(),
+                INTERNAL_DRAG_INFO,
+            );
+            view.drag_dest_set_target_list(Some(&target_list));
+        }
+        // 우리 내부 드래그가 창 위를 지날 때만 드롭을 허용한다.
+        view.connect_drag_motion(|_, context, _, _, time| {
+            let internal = context
+                .list_targets()
+                .iter()
+                .any(|atom| atom.name().as_str() == INTERNAL_DRAG_MIME);
+            if internal {
+                context.drag_status(gtk::gdk::DragAction::COPY, time);
+                true
+            } else {
+                false
+            }
+        });
+        // 창 안에 놓으면 좌표를 JS로 보내 슬롯/북마크에 풀게 한다.
+        // (KDE 모드에서는 uri-list가 없어 tauri://drag-drop이 오지 않는다.)
+        view.connect_drag_drop(move |_, context, x, y, time| {
+            let internal = context
+                .list_targets()
+                .iter()
+                .any(|atom| atom.name().as_str() == INTERNAL_DRAG_MIME);
+            if !internal {
+                return false;
+            }
+            context.drop_finish(true, time);
+            let _ = app.emit_to(drop_label.as_str(), "drag-internal-drop", serde_json::json!({ "x": x, "y": y }));
+            true
+        });
+        view.connect_motion_notify_event(|widget, event| {
+            let button_down = event.state().contains(gtk::gdk::ModifierType::BUTTON1_MASK);
+            let (x, y) = event.position();
+            let armed = {
+                let Ok(mut guard) = ARMED_DRAG.lock() else {
+                    return gtk::glib::Propagation::Proceed;
+                };
+                match guard.as_mut() {
+                    None => None,
+                    Some(armed) if button_down => {
+                        let dist = (x - armed.press_x).hypot(y - armed.press_y);
+                        if dist > 8.0 {
+                            guard.take()
+                        } else {
+                            // 아직 임계거리 이내: 예약 유지. 누르고 있는
+                            // 동안은 만료 시계를 미뤄 둔다.
+                            armed.armed_at = std::time::Instant::now();
+                            None
+                        }
+                    }
+                    Some(armed) => {
+                        // 버튼이 안 눌린 움직임에서는 예약을 버리지 않는다.
+                        // 놓친 예약만 15초 뒤 만료시켜 치운다.
+                        if armed.armed_at.elapsed() >= std::time::Duration::from_secs(15) {
+                            *guard = None;
+                        }
+                        None
+                    }
+                }
+            };
+            if let Some(armed) = armed {
+                begin_gtk_drag(widget, event, armed);
+                // 이 움직임은 드래그 시작에 썼으니 웹뷰로 넘기지 않는다.
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        view.connect_drag_data_get(|_, _, data, info, _| {
+            // v11: info 번호만이 아니라 타깃 이름으로도 맞춘다. WebKit이
+            // 자기 드래그 타깃을 섞으면 info가 어긋날 수 있어도 이름은
+            // 받는 쪽이 요청한 MIME 그대로다.
+            let target_name = data.target().name().to_string();
+            // 창 안 드롭 전용 타입: 실제 데이터는 JS가 이미 알고 있다.
+            if info == INTERNAL_DRAG_INFO || target_name == INTERNAL_DRAG_MIME {
+                data.set(&data.target(), 8, b"bufflozip-internal");
+                return;
+            }
+            // KDE 직접 추출 요청: 서비스 이름 / 객체 경로를 돌려준다.
+            if info == DND_EXTRACT_INFO_SERVICE
+                || info == DND_EXTRACT_INFO_PATH
+                || target_name == DND_EXTRACT_SERVICE_MIME
+                || target_name == DND_EXTRACT_PATH_MIME
+            {
+                let text = if info == DND_EXTRACT_INFO_SERVICE
+                    || target_name == DND_EXTRACT_SERVICE_MIME
+                {
+                    DND_EXTRACT_SERVICE_NAME
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .unwrap_or_default()
+                } else {
+                    DND_EXTRACT_OBJECT_PATH.to_string()
+                };
+                data.set(&data.target(), 8, text.as_bytes());
+                return;
+            }
+            // KDE 모드에서는 uri-list를 제공하지 않았으므로, 혹시
+            // 요청이 와도 빈 데이터로 응대해 복사 경로를 막는다.
+            if !DRAG_OFFER_URI_LIST.load(std::sync::atomic::Ordering::SeqCst) {
+                data.set(&data.target(), 8, b"");
+                return;
+            }
+            let files = DRAG_FILES.lock().map(|g| g.clone()).unwrap_or_default();
+            // Percent-encode: set_uris는 비ASCII가 있으면 조용히 아무것도 안 넣는다.
+            let uris: Vec<String> = files
+                .iter()
+                .filter_map(|path| {
+                    gtk::glib::filename_to_uri(path, None)
+                        .ok()
+                        .map(|uri| uri.to_string())
+                })
+                .collect();
+            let uris: Vec<&str> = uris.iter().map(|s| s.as_str()).collect();
+            data.set_uris(&uris);
+        });
+        view.connect_button_press_event(|_, event| {
+            if event.button() == 1 {
+                if let Ok(mut guard) = ARMED_DRAG.lock() {
+                    *guard = None;
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+        view.connect_button_release_event(|_, event| {
+            if event.button() == 1 {
+                if let Ok(mut guard) = ARMED_DRAG.lock() {
+                    *guard = None;
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    });
+    if result.is_err() {
+        if let Ok(mut guard) = DRAG_HANDLERS_INSTALLED.lock() {
+            if let Some(installed) = guard.as_mut() {
+                installed.remove(&label);
+            }
+        }
+    }
+    result.map_err(|e| e.to_string())
+}
+
+/// press_x/press_y: 누른 지점 (JS clientX/Y). drag_id: JS 드래그 번호.
+#[tauri::command]
+async fn arm_drag_out(
+    window: tauri::WebviewWindow,
+    paths: Vec<String>,
+    archive: String,
+    selected: Vec<String>,
+    press_x: f64,
+    press_y: f64,
+    drag_id: u64,
+) -> Result<(), String> {
+    let tmp = std::env::temp_dir();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for p in &paths {
+        let path = PathBuf::from(p);
+        // 우리가 만든 드래그 임시 폴더 안 파일만 허용
+        let ours = path
+            .strip_prefix(&tmp)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .map(|c| {
+                c.as_os_str()
+                    .to_string_lossy()
+                    .starts_with("bufflozip-drag-")
+            })
+            .unwrap_or(false);
+        if !ours || !path.exists() {
+            return Err(format!("드래그할 파일이 없습니다: {p}"));
+        }
+        files.push(path);
+    }
+    // 같은 항목/부모-자식이 겹쳐 들어가면 탐색기가 두 번 복사해
+    // 중복 팝업이 또 뜬다. 부모가 있으면 자식은 빼고 한 번씩만 전달한다.
+    files.sort();
+    files.dedup();
+    let mut deduped: Vec<PathBuf> = Vec::new();
+    for f in files {
+        if deduped.iter().any(|parent: &PathBuf| f.starts_with(parent)) {
+            continue;
+        }
+        deduped.push(f);
+    }
+    let files = deduped;
+    if files.is_empty() {
+        return Err("꺼낼 파일이 없습니다".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        install_drag_handlers(&window)?;
+        let app = window.app_handle().clone();
+        let mut guard = ARMED_DRAG.lock().map_err(|e| e.to_string())?;
+        *guard = Some(ArmedDrag {
+            files,
+            archive,
+            selected,
+            armed_at: std::time::Instant::now(),
+            app,
+            window_label: window.label().to_string(),
+            press_x,
+            press_y,
+            id: drag_id,
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, files, archive, selected, press_x, press_y, drag_id);
+        Err("드래그로 꺼내기는 리눅스에서만 됩니다".into())
+    }
+}
+
+/// 예약한 드래그 취소 (클릭만 하고 놓은 경우 등).
+/// drag_id가 지금 예약과 맞을 때만 지운다 — 늦게 도착한 취소가
+/// 다음 드래그의 예약을 지우지 않게.
+#[tauri::command]
+fn disarm_drag_out(drag_id: u64) {
+    #[cfg(target_os = "linux")]
+    if let Ok(mut guard) = ARMED_DRAG.lock() {
+        if guard.as_ref().map(|a| a.id) == Some(drag_id) {
+            *guard = None;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = drag_id;
+}
+
+// ---------- CLI 실행 (하단 float 패널로 출력 스트리밍) ----------
+// v21: 동시에 여러 명령을 실행할 수 있다. 한 앱을 빌드해 실행 중(cargo run 등)이어도
+// 다른 앱을 또 빌드/실행할 수 있다. 작업마다 번호를 붙여 출력에 표시한다.
+struct CliJob {
+    child: std::process::Child,
+    window_label: String,
+}
+static CLI_JOBS: Mutex<Option<std::collections::HashMap<u64, CliJob>>> = Mutex::new(None);
+static CLI_JOB_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn cli_jobs() -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<u64, CliJob>>> {
+    let mut guard = CLI_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(std::collections::HashMap::new());
+    }
+    guard
+}
+
+fn cli_running_count() -> usize {
+    cli_jobs().as_ref().map(|m| m.len()).unwrap_or(0)
+}
+
+#[derive(Clone, Serialize)]
+struct CliLine {
+    stream: String, // stdout | stderr | info
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+struct CliDone {
+    code: Option<i32>,
+    running: usize, // 이 작업이 끝난 뒤에도 남아 있는 실행 중 작업 수
+}
+
+fn emit_cli(app: &tauri::AppHandle, stream: &str, text: String) {
+    // 모든 창에 보낸다: 실행 중인 앱의 창이 뒤에 있어도 새 창에서 출력이 보인다.
+    let line = CliLine {
+        stream: stream.into(),
+        text,
+    };
+    let _ = app.emit("cli-output", line);
+}
+
+fn emit_cli_done(app: &tauri::AppHandle, code: Option<i32>) {
+    let _ = app.emit(
+        "cli-done",
+        CliDone {
+            code,
+            running: cli_running_count(),
+        },
+    );
+}
+
+// ---------- 내장 스크립트 템플릿 (v17) ----------
+// build-appimage.sh / install-appimage.sh / build-fast.sh / deploy.sh 내용을 넣어 둔다.
+// 실행 명령이 이 스크립트들을 가리키는데 풀기 경로에 파일이 없으면
+// 템플릿으로 만들어 주고, 이미 있으면 절대 덮어쓰지 않는다.
+const TEMPLATE_BUILD_APPIMAGE: &str = include_str!("../templates/build-appimage.sh");
+const TEMPLATE_INSTALL_APPIMAGE: &str = include_str!("../templates/install-appimage.sh");
+const TEMPLATE_BUILD_FAST: &str = include_str!("../templates/build-fast.sh");
+const TEMPLATE_BUILD_RELEASE: &str = include_str!("../templates/build-release.sh");
+const TEMPLATE_DEPLOY: &str = include_str!("../templates/deploy.sh");
+
+fn script_template(name: &str) -> Option<&'static str> {
+    match name {
+        "build-appimage.sh" => Some(TEMPLATE_BUILD_APPIMAGE),
+        "install-appimage.sh" => Some(TEMPLATE_INSTALL_APPIMAGE),
+        "build-fast.sh" => Some(TEMPLATE_BUILD_FAST),
+        "build-release.sh" => Some(TEMPLATE_BUILD_RELEASE),
+        "deploy.sh" => Some(TEMPLATE_DEPLOY),
+        _ => None,
+    }
+}
+
+/// 명령에서 내장 템플릿 스크립트 이름을 전부 찾는다.
+/// "./build-appimage.sh && ./install-appimage.sh"처럼 이어 붙인 명령도
+/// 두 스크립트 모두 템플릿으로 만들 수 있게 한다 (v21).
+fn command_script_names(command: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for tok in command.split_whitespace() {
+        let base = tok.trim_matches(|c| c == '"' || c == '\'').rsplit('/').next().unwrap_or("");
+        if script_template(base).is_some() && !names.iter().any(|n| n == base) {
+            names.push(base.to_string());
+        }
+    }
+    names
+}
+
+fn command_script_name(command: &str) -> Option<String> {
+    command_script_names(command).into_iter().next()
+}
+
+/// 스크립트가 없을 때 만들 위치: 작업 폴더에 프로젝트가 없으면
+/// 안쪽 프로젝트 폴더(src-tauri/tauri.conf.json 또는 Cargo.toml)를 찾는다.
+fn script_workdir(command: &str, workdir: &Path) -> PathBuf {
+    let Some(name) = command_script_name(command) else {
+        return workdir.to_path_buf();
+    };
+    if workdir.join(&name).is_file()
+        || workdir.join("src-tauri/tauri.conf.json").is_file()
+        || workdir.join("Cargo.toml").is_file()
+    {
+        return workdir.to_path_buf();
+    }
+    let mut queue: Vec<(PathBuf, usize)> = vec![(workdir.to_path_buf(), 0)];
+    while let Some((dir, depth)) = queue.first().cloned() {
+        queue.remove(0);
+        if depth >= 4 { continue; }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() { continue; }
+            let n = entry.file_name().to_string_lossy().into_owned();
+            if matches!(n.as_str(), "target" | "node_modules" | ".git") || n.starts_with('.') { continue; }
+            if path.join(&name).is_file()
+                || path.join("src-tauri/tauri.conf.json").is_file()
+                || path.join("Cargo.toml").is_file()
+            {
+                return path;
+            }
+            subdirs.push(path);
+        }
+        subdirs.sort();
+        for d in subdirs { queue.push((d, depth + 1)); }
+    }
+    workdir.to_path_buf()
+}
+
+/// 템플릿 스크립트가 없으면 만들어 주고 만든 경로들을 돌려준다.
+/// 이미 있으면 덮어쓰지 않는다. 이어 붙인 명령의 스크립트도 전부 만든다.
+fn ensure_script_template(command: &str, workdir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut made = Vec::new();
+    for name in command_script_names(command) {
+        let path = workdir.join(&name);
+        if path.exists() {
+            // v24: 옛 build-release.sh 템플릿(v1)은 실행 파일을 못 찾는
+            // 문제가 있어, 내장 템플릿으로 만든 파일이면 새것으로 교체한다.
+            // v25: v2도 AppImage 환경변수를 물려줘 fcitx Gtk-WARNING이
+            // 났으므로 v3으로 교체한다.
+            // 사용자가 직접 만든 파일(표시가 없음)은 건드리지 않는다.
+            let old_template = name == "build-release.sh"
+                && std::fs::read_to_string(&path)
+                    .map(|c| c.contains("OMA-Zip 내장 템플릿")
+                        && !c.contains("bufflo-template: build-release v3"))
+                    .unwrap_or(false);
+            if !old_template {
+                continue;
+            }
+        }
+        let body = script_template(&name).unwrap();
+        std::fs::write(&path, body).map_err(|e| format!("{name} 템플릿 만들기 실패: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        }
+        made.push(path);
+    }
+    Ok(made)
+}
+
+/// cargo 명령이면 Cargo.toml이 있는 안쪽 폴더를 찾는다 (v16).
+/// 풀기 경로(예: ~/tree)에 풀어도 실제 프로젝트는 그 안쪽 폴더
+/// (예: ~/tree/bufflozip/src-tauri)에 있는 경우가 많아, 작업 폴더에
+/// Cargo.toml이 없으면 하위 폴더를 얕은 곳부터 찾아 그 안에서 실행한다.
+/// target·node_modules·.git 안은 보지 않는다.
+fn is_cargo_command(command: &str) -> bool {
+    // "cargo run"뿐 아니라 "env -u LD_LIBRARY_PATH -u WEBKIT_EXEC_PATH cargo run"처럼
+    // env가 앞에 붙은 형태도 cargo 명령으로 본다.
+    let toks: Vec<&str> = command.split_whitespace().collect();
+    toks.iter().any(|t| *t == "cargo")
+        && (toks.first() == Some(&"cargo") || toks.first() == Some(&"env"))
+}
+
+fn cargo_workdir(command: &str, workdir: &Path) -> PathBuf {
+    if !is_cargo_command(command) || workdir.join("Cargo.toml").is_file() {
+        return workdir.to_path_buf();
+    }
+    // 너비 우선으로 얕은 Cargo.toml을 먼저 찾는다 (최대 깊이 4).
+    let mut queue: Vec<(PathBuf, usize)> = vec![(workdir.to_path_buf(), 0)];
+    let mut found: Vec<PathBuf> = Vec::new();
+    while let Some((dir, depth)) = queue.first().cloned() {
+        queue.remove(0);
+        if depth >= 4 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if matches!(name.as_str(), "target" | "node_modules" | ".git") || name.starts_with('.') {
+                continue;
+            }
+            if path.join("Cargo.toml").is_file() {
+                found.push(path.clone());
+            }
+            subdirs.push(path);
+        }
+        subdirs.sort();
+        for d in subdirs {
+            queue.push((d, depth + 1));
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    // 같은 깊이에 여럿이면 방금 푼 쪽(Cargo.toml 수정 시각 최신)을 먼저.
+    found.sort_by_key(|p| {
+        std::cmp::Reverse(
+            p.join("Cargo.toml")
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok(),
+        )
+    });
+    // src-tauri처럼 실행 파일이 있는 쪽을 우선한다.
+    if let Some(p) = found.iter().find(|p| p.file_name().map(|n| n == "src-tauri").unwrap_or(false)) {
+        return p.clone();
+    }
+    found.into_iter().next().unwrap_or_else(|| workdir.to_path_buf())
+}
+
+/// AppImage로 실행 중이면 자식 프로세스가 AppImage 마운트(/tmp/.mount_*)를
+/// 가리키는 환경변수를 그대로 물려받는다. 그대로 두면 자식 GTK 앱이
+/// OMA-Zip 마운트 안에서 입력기 모듈(im-fcitx5.so 등)을 찾다가
+/// "Gtk-WARNING: .../immodules/im-fcitx5.so: 열 수 없습니다 /
+/// Loading IM context type 'fcitx' failed" 경고를 내고, 자식 앱에서
+/// 한국어 입력이 안 될 수 있다. 앱 자체가 죽는 오류는 아니다.
+/// 그래서 CLI·xdg-open 자식에게는 마운트를 가리키는 값만 걷어낸다.
+/// GTK_IM_MODULE=fcitx 자체는 남겨서 시스템 모듈로 정상 로드되게 한다.
+fn points_to_appimage_mount(value: &str, appdir: Option<&str>) -> bool {
+    value.contains("/.mount_")
+        || appdir.map(|d| !d.is_empty() && value.starts_with(d)).unwrap_or(false)
+}
+
+fn filter_mount_entries(value: &str, appdir: Option<&str>) -> Option<String> {
+    let kept: Vec<&str> = value
+        .split(':')
+        .filter(|e| !e.is_empty() && !points_to_appimage_mount(e, appdir))
+        .collect();
+    if kept.is_empty() { None } else { Some(kept.join(":")) }
+}
+
+fn clean_child_env(cmd: &mut std::process::Command) {
+    let appdir = std::env::var("APPDIR").ok();
+    let appdir = appdir.as_deref();
+    // AppImage 런타임이 넣는 변수 자체는 자식에게 넘기지 않는다.
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        cmd.env_remove(key);
+    }
+    // 콜론으로 이어진 경로 목록: 마운트 항목만 빼고 나머지는 유지.
+    for key in [
+        "LD_LIBRARY_PATH", "LD_PRELOAD", "PATH", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS",
+        "GTK_PATH", "GIO_EXTRA_MODULES", "GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH",
+        "QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYTHONPATH",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            match filter_mount_entries(&value, appdir) {
+                Some(clean) if clean != value => { cmd.env(key, clean); }
+                None => { cmd.env_remove(key); }
+                _ => {}
+            }
+        }
+    }
+    // 단일 경로 변수: 마운트를 가리키면 통째로 지워 시스템 기본값을 쓰게 한다.
+    for key in [
+        "GTK_IM_MODULE_FILE", "GTK_EXE_PREFIX", "GTK_DATA_PREFIX", "GIO_MODULE_DIR",
+        "GSETTINGS_SCHEMA_DIR", "WEBKIT_EXEC_PATH", "PYTHONHOME", "PERLLIB",
+        "FONTCONFIG_PATH", "FONTCONFIG_FILE",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            if points_to_appimage_mount(&value, appdir) {
+                cmd.env_remove(key);
+            }
+        }
+    }
+}
+
+/// 명령을 bash -lc 로 실행하고 stdout/stderr를 줄 단위로 화면에 보낸다.
+/// 끝나면 종료 코드를 cli-done 이벤트로 보낸다.
+/// v21: 동시에 여러 개 실행 가능 — 한 앱이 실행 중이어도 다른 앱을 또 실행할 수 있다.
+#[tauri::command]
+fn run_cli(app: tauri::AppHandle, window: tauri::WebviewWindow, command: String, cwd: String) -> Result<u64, String> {
+    let command = command.trim().to_string();
+    if command.is_empty() {
+        return Err("실행할 명령이 비어 있습니다".into());
+    }
+    let workdir = if cwd.trim().is_empty() {
+        home()
+    } else {
+        expand(&cwd)
+    };
+    if !workdir.is_dir() {
+        return Err(format!("작업 폴더가 없습니다: {}", workdir.display()));
+    }
+    // cargo run 등은 Cargo.toml이 있는 안쪽 폴더에서 실행한다.
+    let workdir = cargo_workdir(&command, &workdir);
+    // 내장 템플릿 스크립트(build-appimage.sh·install-appimage.sh 등)가 없으면 만든다.
+    let workdir = script_workdir(&command, &workdir);
+    let created_templates = ensure_script_template(&command, &workdir)?;
+    let job_id = CLI_JOB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let mut cmd = std::process::Command::new("bash");
+    clean_child_env(&mut cmd);
+    cmd.arg("-lc")
+        .arg(&command)
+        .current_dir(&workdir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        // 작업마다 별도 프로세스 그룹: 중지할 때 그 작업의 자식 앱까지 같이 멈춘다.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("실행 실패: {e}"))?;
+    for path in &created_templates {
+        emit_cli(&app, "info", format!("📄 내장 템플릿으로 만들었어요: {}", path.display()));
+    }
+    emit_cli(
+        &app,
+        "info",
+        format!("[#{job_id}] $ {command}   (폴더: {})", workdir.display()),
+    );
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    if let Some(jobs) = cli_jobs().as_mut() {
+        jobs.insert(
+            job_id,
+            CliJob {
+                child,
+                window_label: window.label().to_string(),
+            },
+        );
+    }
+    fn spawn_pipe<R: std::io::Read + Send + 'static>(
+        app: tauri::AppHandle,
+        pipe: Option<R>,
+        name: &'static str,
+        job_id: u64,
+    ) {
+        if let Some(pipe) = pipe {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(pipe);
+                for line in reader.lines() {
+                    match line {
+                        Ok(text) => emit_cli(&app, name, format!("[#{job_id}] {text}")),
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    }
+    spawn_pipe(app.clone(), stdout, "stdout", job_id);
+    spawn_pipe(app.clone(), stderr, "stderr", job_id);
+    // 종료 감시 스레드 (작업마다 따로)
+    std::thread::spawn(move || loop {
+        let done = {
+            let mut guard = cli_jobs();
+            let Some(jobs) = guard.as_mut() else { return };
+            match jobs.get_mut(&job_id) {
+                Some(job) => match job.child.try_wait() {
+                    Ok(Some(status)) => {
+                        jobs.remove(&job_id);
+                        Some(status.code())
+                    }
+                    Ok(None) => None,
+                    Err(_) => {
+                        jobs.remove(&job_id);
+                        Some(None)
+                    }
+                },
+                None => return, // 중지됨
+            }
+        };
+        match done {
+            Some(code) => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                emit_cli(
+                    &app,
+                    "info",
+                    match code {
+                        Some(0) => format!("[#{job_id}] ✔ 완료 (종료 코드 0)"),
+                        Some(c) => format!("[#{job_id}] ✖ 실패 (종료 코드 {c})"),
+                        None => format!("[#{job_id}] ■ 종료됨"),
+                    },
+                );
+                emit_cli_done(&app, code);
+                return;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(200)),
+        }
+    });
+    Ok(job_id)
+}
+
+/// 실행 중인 CLI 명령 전부 중지 (프로세스 그룹째)
+#[tauri::command]
+fn stop_cli(app: tauri::AppHandle) -> Result<(), String> {
+    let jobs: Vec<(u64, CliJob)> = {
+        let mut guard = cli_jobs();
+        match guard.as_mut() {
+            Some(map) => map.drain().collect(),
+            None => Vec::new(),
+        }
+    };
+    for (job_id, mut job) in jobs {
+        #[cfg(unix)]
+        {
+            // bash만이 아니라 그 아래 실행 중인 앱까지 그룹으로 멈춘다.
+            let pid = job.child.id();
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &format!("-{pid}")])
+                .status();
+        }
+        let _ = job.child.kill();
+        let _ = job.child.wait();
+        emit_cli(&app, "info", format!("[#{job_id}] ■ 중지했어요"));
+    }
+    emit_cli_done(&app, None);
+    Ok(())
+}
+
+pub fn run() {
+    // 파일 연결로 다시 실행되면 떠 있는 인스턴스에 새 창을 띄우게 하고 이 프로세스는 종료한다.
+    let files = arg_archive_files();
+    if !acquire_single_instance(&files) {
+        return;
+    }
+    tauri::Builder::default()
+        .setup(|app| {
+            if let Ok(mut guard) = APP_HANDLE.lock() {
+                *guard = Some(app.handle().clone());
+            }
+            // 파일 연결로 처음 실행될 때도 창이 뒤에 뜨지 않게 앞으로.
+            show_main_window(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            home_dir,
+            initial_file,
+            take_pending_files,
+            open_archive,
+            extract_to,
+            create_archive,
+            add_files,
+            delete_entries,
+            test_archive,
+            list_dir,
+            make_dir,
+            open_external,
+            open_entry,
+            prepare_drag_out,
+            arm_drag_out,
+            disarm_drag_out,
+            run_cli,
+            stop_cli
+        ])
+        .run(tauri::generate_context!())
+        .expect("OMA-Zip 실행 오류");
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::is_kde_session_env;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn kde_desktop_detected() {
+        assert!(is_kde_session_env(env(&[("XDG_CURRENT_DESKTOP", "KDE")])));
+        assert!(is_kde_session_env(env(&[(
+            "XDG_CURRENT_DESKTOP",
+            "KDE:Plasma"
+        )])));
+        assert!(is_kde_session_env(env(&[("KDE_FULL_SESSION", "true")])));
+        assert!(is_kde_session_env(env(&[(
+            "XDG_SESSION_DESKTOP",
+            "plasma"
+        )])));
+        assert!(is_kde_session_env(env(&[("DESKTOP_SESSION", "plasma")])));
+    }
+
+    #[test]
+    fn percent_encode_path() {
+        assert_eq!(super::percent_encode("/home/z/a b.zip"), "/home/z/a%20b.zip");
+        assert_eq!(super::percent_encode("/tmp/한글.zip"), "/tmp/%ED%95%9C%EA%B8%80.zip");
+    }
+
+    #[test]
+    fn script_template_created_only_when_missing() {
+        let dir = std::env::temp_dir().join(format!("bufflozip-tpl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = super::ensure_script_template("./build-appimage.sh --install-deps --install", &dir).unwrap();
+        assert_eq!(made.len(), 1);
+        let body = std::fs::read_to_string(dir.join("build-appimage.sh")).unwrap();
+        assert!(body.contains("--install-deps"));
+        // 이미 있으면 덮어쓰지 않는다
+        std::fs::write(dir.join("build-appimage.sh"), "mine").unwrap();
+        let again = super::ensure_script_template("./build-appimage.sh", &dir).unwrap();
+        assert!(again.is_empty());
+        // v21: build 후 install 이어 붙인 명령은 두 스크립트 모두 만든다
+        let both = super::ensure_script_template("./build-appimage.sh && ./install-appimage.sh", &dir).unwrap();
+        assert_eq!(both.len(), 1); // build는 이미 있어 install만 새로 만듦
+        assert!(dir.join("install-appimage.sh").is_file());
+        assert_eq!(
+            super::command_script_names("./build-appimage.sh && ./install-appimage.sh"),
+            vec!["build-appimage.sh".to_string(), "install-appimage.sh".to_string()]
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("build-appimage.sh")).unwrap(), "mine");
+        assert_eq!(super::command_script_name("./deploy.sh").as_deref(), Some("deploy.sh"));
+        assert_eq!(super::command_script_name("cargo run"), None);
+        assert!(super::is_cargo_command("cargo run"));
+        assert!(super::is_cargo_command("env -u LD_LIBRARY_PATH -u WEBKIT_EXEC_PATH cargo run"));
+        assert!(super::is_cargo_command("cargo build --release"));
+        // v23: cargo build --release && ./build-release.sh --run-only 프리셋은
+        // build-release.sh 템플릿을 만들어 준다 (없을 때만, 덮어쓰지 않음).
+        assert_eq!(
+            super::command_script_names("cargo build --release && ./build-release.sh --run-only"),
+            vec!["build-release.sh".to_string()]
+        );
+        let made = super::ensure_script_template(
+            "cargo build --release && ./build-release.sh --run-only", &dir).unwrap();
+        assert!(dir.join("build-release.sh").is_file());
+        assert!(made.iter().any(|p| p.ends_with("build-release.sh")));
+        assert!(!super::is_cargo_command("./deploy.sh"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_kde_desktop_not_detected() {
+        assert!(!is_kde_session_env(env(&[(
+            "XDG_CURRENT_DESKTOP",
+            "GNOME"
+        )])));
+        assert!(!is_kde_session_env(env(&[("XDG_CURRENT_DESKTOP", "XFCE")])));
+        assert!(!is_kde_session_env(env(&[])));
+    }
+
+    #[test]
+    fn appimage_mount_env_is_cleaned_for_children() {
+        // fcitx Gtk-WARNING 재현 조건: GTK_IM_MODULE_FILE이 마운트를 가리킴
+        assert!(super::points_to_appimage_mount(
+            "/tmp/.mount_BuffloILlhaF/usr/lib/gtk-3.0/3.0.0/immodules.cache",
+            Some("/tmp/.mount_BuffloILlhaF"),
+        ));
+        assert!(!super::points_to_appimage_mount(
+            "/usr/lib/gtk-3.0/3.0.0/immodules.cache",
+            Some("/tmp/.mount_BuffloILlhaF"),
+        ));
+        // 경로 목록에서는 마운트 항목만 빠지고 시스템 경로는 남는다
+        assert_eq!(
+            super::filter_mount_entries(
+                "/tmp/.mount_BuffloILlhaF/usr/share:/usr/share:/usr/local/share",
+                Some("/tmp/.mount_BuffloILlhaF"),
+            ).as_deref(),
+            Some("/usr/share:/usr/local/share"),
+        );
+        assert_eq!(
+            super::filter_mount_entries("/tmp/.mount_X/usr/lib", None),
+            None,
+        );
+    }
+}

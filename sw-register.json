@@ -1,0 +1,19 @@
+{
+  "name": "OMA-Zip",
+  "slug": "bufflozip",
+  "version": "0.29.0",
+  "category": "Utilities",
+  "platforms": [
+    "linux"
+  ],
+  "license": "",
+  "homepage": "https://github.com/bufflorosz/OMA-Zip",
+  "title_en": "OMA-Zip — extract by drag & drop, 20 extract paths",
+  "description_en": "OMA-Zip v25 size spec (13px body, 20px toolbar icons) plus fast hover tooltips only, no program name before the menu. Common progress status window: job name, current item, % + bar, done/total count and elapsed time while working; completion notice with Close button, error notice on failure. Unknown totals show an animated indeterminate bar (no fake %).",
+  "title_ko": "OMA-Zip — 드래그앤드롭 풀기, 풀기 경로 20개",
+  "description_ko": "OMA-Zip v25 사이즈 규격(본문 13px·도구모음 아이콘 20px)에 빠른 마우스오버 툴팁만 추가, 메뉴 앞 프로그램 이름 없음. 공통 진행 상태창: 작업명·현재 항목·진행율 %와 막대·처리/전체 개수·경과시간 표시, 완료 시 닫기 버튼 있는 완료 알림, 실패 시 오류 알림. 전체 개수를 모르면 가짜 % 없이 움직이는 막대로 표시.",
+  "install_ubuntu": "mkdir bufflozip && unzip bufflozip-261223-v29.zip -d bufflozip && cd bufflozip && ./build-appimage.sh --install-deps --install",
+  "install_arch": "mkdir bufflozip && unzip bufflozip-261223-v29.zip -d bufflozip && cd bufflozip && ./build-appimage.sh --install-deps --install",
+  "source_zip": "bufflozip-261223-v29.zip",
+  "made_by": "Bufflo (Rust + Tauri)"
+}

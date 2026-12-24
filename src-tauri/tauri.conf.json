@@ -1,0 +1,166 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": null
+    },
+    "windows": [
+      {
+        "alwaysOnTop": true,
+        "dragDropEnabled": true,
+        "focus": true,
+        "height": 720,
+        "label": "main",
+        "minHeight": 480,
+        "minWidth": 760,
+        "title": "OMA-Zip",
+        "width": 1100
+      }
+    ],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "frontendDist": "../src"
+  },
+  "bundle": {
+    "active": true,
+    "fileAssociations": [
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "zip"
+        ],
+        "mimeType": "application/zip",
+        "name": "ZIP 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "jar",
+          "war"
+        ],
+        "mimeType": "application/java-archive",
+        "name": "JAR/WAR 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "tar"
+        ],
+        "mimeType": "application/x-tar",
+        "name": "TAR 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "tar.gz",
+          "tgz"
+        ],
+        "mimeType": "application/x-compressed-tar",
+        "name": "TAR.GZ 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "gz"
+        ],
+        "mimeType": "application/gzip",
+        "name": "GZIP 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "tar.bz2",
+          "tbz2",
+          "tbz"
+        ],
+        "mimeType": "application/x-bzip-compressed-tar",
+        "name": "TAR.BZ2 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "bz2"
+        ],
+        "mimeType": "application/x-bzip2",
+        "name": "BZIP2 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "tar.xz",
+          "txz"
+        ],
+        "mimeType": "application/x-xz-compressed-tar",
+        "name": "TAR.XZ 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "xz"
+        ],
+        "mimeType": "application/x-xz",
+        "name": "XZ 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "tar.zst",
+          "tzst"
+        ],
+        "mimeType": "application/x-zstd-compressed-tar",
+        "name": "TAR.ZST 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "zst"
+        ],
+        "mimeType": "application/zstd",
+        "name": "ZSTD 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "7z"
+        ],
+        "mimeType": "application/x-7z-compressed",
+        "name": "7Z 압축 파일",
+        "role": "Editor"
+      },
+      {
+        "description": "OMA-Zip으로 열기",
+        "ext": [
+          "rar"
+        ],
+        "mimeType": "application/vnd.rar",
+        "name": "RAR 압축 파일",
+        "role": "Editor"
+      }
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/512x512.png"
+    ],
+    "targets": [
+      "appimage",
+      "deb"
+    ]
+  },
+  "identifier": "com.bufflo.bufflozip",
+  "productName": "OMA-Zip",
+  "version": "0.30.0"
+}

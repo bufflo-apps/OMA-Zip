@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="caramel">
+<head>
+<meta charset="utf-8">
+<title>OMA-Zip</title>
+<link rel="stylesheet" href="style.css">
+<script>try{var t=localStorage.getItem("bufflozip-theme");if(["dark-green","navy","dark-gray","caramel","light-gray","slate"].includes(t))document.documentElement.dataset.theme=t;}catch(e){}</script>
+</head>
+<body>
+<!-- 메뉴바 (Ark 방식) -->
+<div id="menubar">
+  <div class="menu"><button>파일</button><div class="dropdown">
+    <button data-act="new">새 압축 만들기 <span>Ctrl+N</span></button>
+    <button data-act="open">열기… <span>Ctrl+O</span></button>
+    <button data-act="extract">압축 풀기…</button>
+    <hr>
+    <button data-act="close">닫기</button>
+  </div></div>
+  <div class="menu"><button>편집</button><div class="dropdown">
+    <button data-act="add">파일 추가…</button>
+    <button data-act="delete">선택 삭제 <span>Del</span></button>
+    <button data-act="selectall">모두 선택 <span>Ctrl+A</span></button>
+    <button data-act="selectnone">선택 해제 <span>Esc</span></button>
+    <button data-act="selectinvert">선택 반전</button>
+  </div></div>
+  <div class="menu"><button>도구</button><div class="dropdown">
+    <button data-act="test">압축 테스트</button>
+    <button data-act="info">압축 정보</button>
+    <button data-act="slots">풀기 경로 설정 (20개)</button>
+    <button data-act="bookmarks">북마크 설정</button>
+    <button data-act="deploy">deploy.sh 자동 실행 설정</button>
+    <button data-act="cli">CLI 창 열기/닫기 <span>Ctrl+`</span></button>
+    <button data-act="settings">설정</button>
+  </div></div>
+  <div class="menu"><button>도움말</button><div class="dropdown">
+    <button data-act="help">사용법</button>
+  </div></div>
+  <div id="title-path"></div>
+  <div id="top-pick">
+    <select id="lang" title="Language"><option value="en">English</option><option value="ko">한국어</option></select>
+    <label class="themePick" title="Theme">🎨 <select id="theme"><optgroup id="themeDark" label="Dark"><option value="dark-green">Dark Green</option><option value="navy">Navy</option><option value="dark-gray">Dark Gray</option></optgroup><optgroup id="themeCalm" label="Calm"><option value="caramel">Cafe Caramel</option><option value="light-gray">Light Gray</option><option value="slate">Slate Blue</option></optgroup></select></label>
+  </div>
+</div>
+
+<!-- 도구모음 (Ark 방식) -->
+<div id="toolbar">
+  <button data-act="new" title="새 압축 만들기 (Ctrl+N)"><span class="ic">🗜️</span>새 압축</button>
+  <button data-act="open" title="압축 파일 열기 (Ctrl+O)"><span class="ic">📂</span>열기</button>
+  <button data-act="extract" title="선택한 파일 풀기 (없으면 전체)"><span class="ic">📤</span>풀기</button>
+  <button data-act="add" title="열린 압축에 파일 추가"><span class="ic">➕</span>추가</button>
+  <button data-act="delete" title="선택한 파일 삭제 (Del)"><span class="ic">🗑️</span>삭제</button>
+  <button data-act="test" title="압축이 깨지지 않았는지 테스트"><span class="ic">✔️</span>테스트</button>
+  <button data-act="info" title="압축 정보"><span class="ic">ℹ️</span>정보</button>
+  <button data-act="selectall" title="보이는 파일 전체 선택 (Ctrl+A)"><span class="ic">☑️</span>전체선택</button>
+  <button data-act="selectnone" title="선택 해제 (Esc)"><span class="ic">⬜</span>해제</button>
+  <button data-act="deployrun" title="deploy.sh 지금 실행 (하단 CLI 창)"><span class="ic">🚀</span>deploy</button>
+  <button data-act="cli" title="하단 CLI 창 열기/닫기 (Ctrl+`)"><span class="ic">⌨️</span>CLI</button>
+  <button data-act="settings" title="설정"><span class="ic">⚙️</span>설정</button>
+  <div class="spacer"></div>
+  <input id="search" type="text" placeholder="파일 이름 찾기">
+</div>
+
+<!-- 풀기 경로 20개(2줄×10개): 클릭 = 묻지 않고 바로 풀기, Ctrl+숫자는 처음 10개만, 오른쪽 클릭 = 경로 설정 -->
+<div id="slotbar">
+  <span class="slotbar-label" title="클릭하면 선택한 파일(없으면 전체)을 묻지 않고 덮어쓰며 풉니다. 오른쪽 클릭으로 경로 설정">풀기 경로</span>
+  <div id="slots"></div>
+</div>
+
+<div id="main">
+  <!-- 북마크: 클릭 = 그곳에 압축 저장, 파일 끌어다 놓기 = 바로 압축 -->
+  <div id="sidebar">
+    <div class="side-title">북마크 <span title="클릭하면 그 폴더에 압축 파일을 저장합니다. 파일을 끌어다 놓으면 바로 압축합니다">압축 저장</span></div>
+    <div id="bookmarks"></div>
+    <button id="bookmark-add">＋ 북마크 추가</button>
+    <div class="side-hint">파일을 북마크에<br>끌어다 놓으면<br>바로 압축돼요</div>
+  </div>
+
+  <div id="content">
+    <div id="breadcrumb"></div>
+    <div id="table-wrap" tabindex="-1">
+      <table id="files">
+        <thead><tr>
+          <th class="check-col"><input type="checkbox" id="check-all" title="전체 선택/해제 (Ctrl+A)"></th>
+          <th data-sort="name">이름</th>
+          <th data-sort="size" class="num">크기</th>
+          <th data-sort="compressed" class="num">압축된 크기</th>
+          <th data-sort="ratio" class="num">비율</th>
+          <th data-sort="modified">수정일</th>
+          <th data-sort="kind">종류</th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div id="empty">
+        <div class="empty-big">🗜️</div>
+        <p>압축 파일을 이 창에 끌어다 놓거나 <b>열기</b>를 누르세요.</p>
+        <p class="dim">일반 파일을 끌어다 놓으면 새 압축 만들기가 열립니다.<br>
+        열린 압축에서 파일을 선택해 <b>풀기 경로 버튼</b>에 끌어다 놓거나<br>
+        창 밖 파일관리자로 끌어내면 바로 풀립니다. 중복은 묻지 않고 덮어씁니다.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CLI 창: 아래에 떠 있는 float 패널 -->
+<div id="cli-panel" hidden>
+  <div id="cli-head">
+    <span class="cli-title">⌨️ CLI</span>
+    <span id="cli-state"></span>
+    <span class="spacer"></span>
+    <button id="cli-clear" title="출력 지우기">지우기</button>
+    <button id="cli-collapse" title="접기/펴기">▾</button>
+    <button id="cli-close" title="닫기 (Ctrl+`)">✕</button>
+  </div>
+  <div id="cli-out"></div>
+  <div id="cli-input-row">
+    <span class="cli-prompt">$</span>
+    <input id="cli-input" type="text" placeholder="명령 입력 후 Enter (예: ./deploy.sh)" spellcheck="false">
+    <button id="cli-run">실행</button>
+    <button id="cli-stop" disabled>중지</button>
+  </div>
+</div>
+
+<!-- 상태바 (Ark 방식) -->
+<div id="statusbar">
+  <span id="status-left">준비</span>
+  <span id="status-right"></span>
+</div>
+
+<div id="version-badge">v0.30.0</div>
+<div id="drag-ghost" hidden></div>
+<div id="select-band" hidden></div>
+<div id="modal-root"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
