@@ -1,0 +1,88 @@
+{
+ "apps": [
+  {
+   "id": "bufflozip",
+   "name": "OMA-Zip",
+   "kind": "desktop",
+   "latest": "v34",
+   "zip_prefix": "omazip",
+   "design": "Ark-style archive manager: menubar + toolbar, 20 extract-path slots, bookmarks. Rust+Tauri, 6 themes, English default / Korean saved.",
+   "features": [
+    "Open/extract by drag & drop without overwrite prompts",
+    "20 extract paths (2 rows x 10), per-path run command",
+    "Bookmark folders for one-click compress",
+    "CLI panel for deploy commands",
+    "Common progress status window: job name, current item, % + bar, done/total count and elapsed time while working; completion notice with Close button, error notice on failure. Unknown totals show an animated indeterminate bar (no fake %).",
+    "Large files: zip64 for files near/over 4GB, streaming compression/extraction with bounded memory; tar.zst create/list/extract",
+    "Dolphin right-click service menus: Compress with OMA-Zip / Extract-Open with OMA-Zip (screen opens, no auto-run)",
+    "Center progress popup for compress/extract: current file, byte %, speed, estimated time left, elapsed, Cancel",
+    "tar.zst split 1-5GB (.001/.002, auto-find on open), level 1/3/9, store already-compressed files, default format setting"
+   ],
+   "memo": "v34 tar.zst split/level/store + default format. v33 이하 빌드 금지. PC check not yet confirmed.",
+   "links": [],
+   "github": "https://github.com/bufflorosz/OMA-Zip",
+   "site": "",
+   "versions": [
+    {
+     "version": "v34",
+     "date": "2026-12-26",
+     "note": "tar.zst split 1-5GB (name.tar.zst.001…), level 1/3/9, already-compressed files stored only, default format tar.zst setting; Dolphin compress uses saved settings, name only.",
+     "blocked": false,
+     "status": "최신",
+     "memo": ""
+    },
+    {
+     "version": "v33",
+     "date": "2026-12-26",
+     "note": "Compress/extract center popup: current file, byte-based progress, speed, ETA, elapsed, cancel button (compress cancel leaves no result).",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v32",
+     "date": "2026-12-26",
+     "note": "Dolphin right-click menus (KIO servicemenu in ~/.local/share/kio/servicemenus, registered on launch with current exe path; deb ships /usr/share/kio/servicemenus). --compress opens compress dialog only, --extract opens archive.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v31",
+     "date": "2026-12-26",
+     "note": "Large-file fix: zip64 enabled near/over 4GB (was aborting), streaming copy bounded memory. tar.zst create/list/extract confirmed.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v30",
+     "date": "2026-12-24",
+     "note": "Renamed to OMA-Zip (OMA- distribution naming). No feature change.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v28",
+     "date": "2026-12-20",
+     "note": "Back to v25 icon/font sizes, fast hover tooltips kept.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v29",
+     "date": "2026-12-23",
+     "note": "Common progress status window for open/extract/compress/add/delete/test/CLI/drag-extract: % + bar, count, elapsed, completion/error notice with Close. Indeterminate bar when total unknown.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    }
+   ],
+   "last_run_method": "",
+   "alarm_seen_version": "",
+   "app_no": 45
+  }
+ ]
+}

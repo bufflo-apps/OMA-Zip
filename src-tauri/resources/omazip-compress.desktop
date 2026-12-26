@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/allfiles;inode/directory;
+X-KDE-Protocols=file
+Actions=omazipCompress;
+X-KDE-Priority=TopLevel
+Icon=application-x-archive
+
+[Desktop Action omazipCompress]
+Name=OMA-Zip으로 압축
+Name[en_US]=Compress with OMA-Zip
+Icon=application-x-archive
+Exec=bufflozip --compress %F
