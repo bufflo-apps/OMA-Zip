@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OMA-Zip
+Comment=Archive manager (zip, tar.zst, 7z, AES-256)
+Exec=bufflozip %F
+Icon=com.bufflo.bufflozip
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/x-7z-compressed;application/vnd.rar;application/x-iso9660-image;

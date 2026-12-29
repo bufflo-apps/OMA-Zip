@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=application/zip;application/java-archive;application/x-tar;application/x-compressed-tar;application/gzip;application/x-bzip-compressed-tar;application/x-bzip2;application/x-xz-compressed-tar;application/x-xz;application/x-zstd-compressed-tar;application/zstd;application/x-7z-compressed;application/vnd.rar;application/x-rar-compressed;
+X-KDE-Protocols=file
+Actions=omazipExtract;
+X-KDE-Priority=TopLevel
+Icon=application-x-archive
+
+[Desktop Action omazipExtract]
+Name=OMA-Zip으로 풀기/열기
+Name[en_US]=Extract/Open with OMA-Zip
+Icon=application-x-archive
+Exec=bufflozip --extract %F

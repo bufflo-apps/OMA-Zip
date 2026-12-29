@@ -1,0 +1,150 @@
+{
+ "apps": [
+  {
+   "id": "bufflozip",
+   "name": "OMA-Zip",
+   "kind": "desktop",
+   "latest": "v41",
+   "zip_prefix": "omazip",
+   "design": "Ark-style archive manager: menubar + toolbar, 20 extract-path slots, bookmarks. Rust+Tauri, 6 themes, English default / Korean saved.",
+   "features": [
+    "Open/extract by drag & drop without overwrite prompts",
+    "20 extract paths (2 rows x 10), per-path run command",
+    "Bookmark folders for one-click compress",
+    "CLI panel for deploy commands",
+    "Common progress status window: job name, current item, % + bar, done/total count and elapsed time while working; completion notice with Close button, error notice on failure. Unknown totals show an animated indeterminate bar (no fake %).",
+    "Large files: zip64 for files near/over 4GB, streaming compression/extraction with bounded memory; tar.zst create/list/extract",
+    "Center progress popup for compress/extract: current file, byte %, speed, estimated time left, elapsed, Cancel",
+    "tar.zst split 1-5GB (.001/.002, auto-find on open), level 1/3/9, store already-compressed files, default format setting",
+    "v35: AES-256 zip/7z, 7z create, RAR5/ISO/CAB/ARJ/LZH open, conflict policy, SHA-256/CRC, preview, rename/comment, convert, split join/re-split, profiles, repair, recent/favorites/search/duplicates, Zip Slip + bomb guard, virtual scroll, CSP",
+    "v36: update check (URL in settings, notify only, no forced install), error log file + masked export on consent, settings/bookmarks backup export/import with preview, deb/rpm/AppImage/Flatpak packaging",
+    "v37: deep-test fixes (AES list/open, external tool fallback + bsdtar list, zip extract speed, symlink slip guard, exclude inside folders, repair resync/CRC, split guards)",
+    "v38: parallel extract temp-file race fix (unique tmp names via atomic counter, create_new)",
+    "v39: symlink store/restore (zip/tar/AES/7z, safe relative links recreated), batched fragment compression for many-file zip create, many-file extract folder scan fix, final progress report for fast jobs",
+    "v40: open shows only top-level folder (folder navigation, full-list toggle), tar list large buffers, Dolphin menu: compress to folder-name.tar.zst / folder-name.zip / Compress to... with settings install/remove",
+    "v41: settings tabs (general/compress/extract/integration/backup), split archive guide + missing-part names, tools menu grouped by topic (all 21 items visible), extract paths 10 in one row, deploy toolbar icon removed, build presets removed from post-extract run (run/deploy kept)"
+   ],
+   "memo": "v41: 설정 탭 분리, 분할 안내·빠진 조각 표시, 도구 메뉴 주제별 그룹, 풀기 경로 10개 1줄, deploy 아이콘 제거, 풀기 후 실행에서 빌드 프리셋 제거(실행·deploy 유지). v40 이하 빌드 금지. PC 확인 전.",
+   "links": [],
+   "github": "https://github.com/bufflorosz/OMA-Zip",
+   "site": "",
+   "versions": [
+    {
+     "version": "v41",
+     "date": "2026-12-28",
+     "note": "Settings split into tabs (General/Compress/Extract/Integration/Backup & update) with fixed-height scrollable panels; split guide shows part size, naming, part count and join method, completion lists actual parts, missing parts are named on open/join; tools menu grouped by topic with all items visible; extract paths reduced to 10 in one row; deploy toolbar icon removed; build presets removed from post-extract run presets while post-extract run and deploy settings remain. v40 and below superseded.",
+     "blocked": false,
+     "status": "최신",
+     "memo": ""
+    },
+    {
+     "version": "v40",
+     "date": "2026-12-28",
+     "note": "Open shows only the top-level folder first (double-click to enter, root files shown, full tree via Full list toggle); tar-family listing uses 1MiB buffers both sides; Dolphin right-click menu now has compress to folder-name.tar.zst, folder-name.zip, and Compress to... (format dialog), CLI --compress tar.zst/zip/--compress-dialog, settings install/remove buttons. v39 and below superseded.",
+     "blocked": false,
+     "status": "이전",
+     "memo": ""
+    },
+    {
+     "version": "v39",
+     "date": "2026-12-28",
+     "note": "Real-file test fixes: symlinks stored as links in zip/tar/tar.zst/AES-256 zip/7z (-snl) instead of silently dropped (419 links in /usr/share/doc round-tripped; extract recreates only relative links resolving inside the destination, absolute/escaping links stay stored for other tools); zip create batches files per thread instead of one fragment zip per file (41,574 files 50.9s -> 29.5s); extract folder-vs-jobs O(dirs x files) scan replaced with a path set; fast jobs always emit final progress. v38 and below superseded.",
+     "blocked": false,
+     "status": "이전",
+     "memo": ""
+    },
+    {
+     "version": "v38",
+     "date": "2026-12-28",
+     "note": "Parallel extract temp-file name collision fixed: tmp names now include an atomic counter and are opened with create_new, so parallel threads extracting many files into one folder no longer fail with No such file on rename.",
+     "blocked": false,
+     "status": "이전",
+     "memo": ""
+    },
+    {
+     "version": "v37",
+     "date": "2026-12-28",
+     "note": "Deep-test fixes: AES-256 zip listing, header-encrypted 7z password open, 7z/bsdtar fallback (bsdtar-only list, RAR5), zip extract O(n^2) fix, symlink Zip Slip guard, archive-in-input recursion, exclude inside folders, duplicate-name check, split join/re-split guards, repair resync+CRC+descriptor, checksum/search single pass, policy empty folders.",
+     "blocked": false,
+     "status": "이전",
+     "memo": ""
+    },
+    {
+     "version": "v36",
+     "date": "2026-12-28",
+     "note": "Update check (settings URL, start/manual, notify only), error log + masked export, settings/bookmarks backup with import preview, deb/rpm/AppImage/Flatpak packaging scripts.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v35",
+     "date": "2026-12-28",
+     "note": "Speed/security/features: parallel, virtual scroll, cache, CSP, AES-256, 7z create, conflict policy, checksum, preview, convert, repair.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v34",
+     "date": "2026-12-26",
+     "note": "tar.zst split 1-5GB (name.tar.zst.001…), level 1/3/9, already-compressed files stored only, default format tar.zst setting; Dolphin compress uses saved settings, name only.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v33",
+     "date": "2026-12-26",
+     "note": "Compress/extract center popup: current file, byte-based progress, speed, ETA, elapsed, cancel button (compress cancel leaves no result).",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v32",
+     "date": "2026-12-26",
+     "note": "Dolphin right-click menus (KIO servicemenu in ~/.local/share/kio/servicemenus, registered on launch with current exe path; deb ships /usr/share/kio/servicemenus). --compress opens compress dialog only, --extract opens archive.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v31",
+     "date": "2026-12-26",
+     "note": "Large-file fix: zip64 enabled near/over 4GB (was aborting), streaming copy bounded memory. tar.zst create/list/extract confirmed.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v30",
+     "date": "2026-12-24",
+     "note": "Renamed to OMA-Zip (OMA- distribution naming). No feature change.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v28",
+     "date": "2026-12-20",
+     "note": "Back to v25 icon/font sizes, fast hover tooltips kept.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    },
+    {
+     "version": "v29",
+     "date": "2026-12-23",
+     "note": "Common progress status window for open/extract/compress/add/delete/test/CLI/drag-extract: % + bar, count, elapsed, completion/error notice with Close. Indeterminate bar when total unknown.",
+     "blocked": false,
+     "status": "",
+     "memo": ""
+    }
+   ],
+   "last_run_method": "",
+   "alarm_seen_version": "",
+   "app_no": 45
+  }
+ ]
+}

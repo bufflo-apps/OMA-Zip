@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/allfiles;inode/directory;
+X-KDE-Protocols=file
+Actions=omazipCompressTarZst;omazipCompressZip;omazipCompressDialog;
+X-KDE-Priority=TopLevel
+Icon=application-x-archive
+
+[Desktop Action omazipCompressTarZst]
+Name=폴더이름.tar.zst로 압축하기
+Name[en_US]=Compress to folder-name.tar.zst
+Icon=application-x-archive
+Exec=bufflozip --compress tar.zst %F
+
+[Desktop Action omazipCompressZip]
+Name=폴더이름.zip으로 압축하기
+Name[en_US]=Compress to folder-name.zip
+Icon=application-x-archive
+Exec=bufflozip --compress zip %F
+
+[Desktop Action omazipCompressDialog]
+Name=다음으로 압축하기...
+Name[en_US]=Compress to...
+Icon=application-x-archive
+Exec=bufflozip --compress-dialog %F

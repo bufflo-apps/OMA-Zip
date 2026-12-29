@@ -1,0 +1,2 @@
+fingerprint=6993dd698c151ff4b65ce2a3dc5bef373aa3ff987ae3202b81a0d752bd653994
+deb=/home/z/bin/build/omazip/omazip-v43.deb

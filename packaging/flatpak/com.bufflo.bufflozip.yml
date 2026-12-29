@@ -1,0 +1,37 @@
+# OMA-Zip Flatpak 매니페스트 (v38)
+# 빌드: ./packaging/flatpak/build-flatpak.sh
+# 사전 준비: flatpak-builder, org.gnome.Platform//47 (스크립트가 안내한다)
+# 주의: 소스 디렉터리에서 직접 빌드하는 로컬 매니페스트다.
+# Flathub 제출용으로는 소스를 git 태그 + cargo 소스 vendoring으로 바꿔야 한다.
+app-id: com.bufflo.bufflozip
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: bufflozip
+finish-args:
+  # 압축 프로그램이라 홈 폴더 접근이 필요하다
+  - --filesystem=home
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=session-bus
+  - --share=ipc
+  - --device=dri
+  # 업데이트 확인(curl)과 링크 열기용 네트워크
+  - --share=network
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/com.bufflo.bufflozip/cargo
+modules:
+  - name: omazip
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --manifest-path src-tauri/Cargo.toml
+      - install -Dm755 src-tauri/target/release/bufflozip /app/bin/bufflozip
+      - install -Dm644 src-tauri/icons/256x256.png /app/share/icons/hicolor/256x256/apps/com.bufflo.bufflozip.png
+      - install -Dm644 packaging/flatpak/com.bufflo.bufflozip.desktop /app/share/applications/com.bufflo.bufflozip.desktop
+    sources:
+      - type: dir
+        path: ../..
